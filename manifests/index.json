@@ -42,6 +42,7 @@
       "tool": "ffmpeg",
       "platform": "linux",
       "version": "release",
+      "note": "Build estatico de John Van Sickle: los binarios quedan en la raiz del payload, sin bin/.",
       "steps": [
         {
           "type": "download",
@@ -56,19 +57,19 @@
         {
           "type": "shim",
           "name": "ffmpeg",
-          "command": "~/.local/share/portbin/tools/ffmpeg/bin/ffmpeg",
+          "command": "~/.local/share/portbin/tools/ffmpeg/ffmpeg",
           "scope": "user"
         },
         {
           "type": "shim",
           "name": "ffprobe",
-          "command": "~/.local/share/portbin/tools/ffmpeg/bin/ffprobe",
+          "command": "~/.local/share/portbin/tools/ffmpeg/ffprobe",
           "scope": "user"
         },
         {
           "type": "shim",
           "name": "ffplay",
-          "command": "~/.local/share/portbin/tools/ffmpeg/bin/ffplay",
+          "command": "~/.local/share/portbin/tools/ffmpeg/ffplay",
           "scope": "user"
         },
         {

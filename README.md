@@ -67,6 +67,34 @@ portbin check
 
 Flags globales: `-v/--verbose` (detalle de pasos), `-h/--help`.
 
+## Linux y macOS
+
+El catálogo incluye builds portables para Linux (`manifests/<tool>/linux.json`), así que `portbin` funciona sin cambios en las dos plataformas:
+
+- **Shims nativos.** En Windows el shim es un `.cmd`; en Linux/macOS es un script `#!/bin/sh` ejecutable que hace `exec <binario> "$@"`, así que el nombre del comando es `<tool>` y no `<tool>.cmd`.
+- **Placeholders de Windows.** `%TEMP%`, `%TMP%` y `%TMPDIR%` se expanden en cualquier plataforma (con `TMPDIR`/`TEMP`/`TMP` y `/tmp` como fallback), de modo que los manifests escritos para Windows siguen siendo válidos.
+- **Descargas.** Se usa `curl` si existe y, si no (o si falla), `urllib` con el almacén de confianza del sistema; antes se invocaba siempre `curl.exe`, que en Linux no existe.
+- **PATH.** Un paso `path` modifica el `PATH` del proceso actual (con `:` como separador). Los shims en `~/.local/bin` no necesitan cambios de PATH; para persistirlo, añade ese directorio en el perfil del shell.
+- **Configuración.** Se respeta `XDG_CONFIG_HOME` (`$XDG_CONFIG_HOME/portbin`), con `~/.config/portbin` como fallback.
+- **Nada se aplana a ciegas.** Un archivo con un único directorio raíz se aplana igual que en Windows (por ejemplo el tarball estático de ffmpeg deja los binarios en la raíz del payload).
+
+```sh
+# Linux: instala ffmpeg estático y deja ffmpeg/ffprobe/ffplay en ~/.local/bin
+portbin add ffmpeg --yes
+ffmpeg -version
+```
+
+## Tests
+
+La suite es offline (archivos `file://` y un servidor HTTP local), así que no descarga nada:
+
+```sh
+uv run pytest          # o: python -m pytest
+```
+
+Cubre la expansión de rutas por plataforma, descargas (incluido un cuerpo truncado), extracción (zip/tar/xz/gz y rutas que intentan escapar del destino), shims POSIX y `.cmd`, los pasos de instalación, la selección de manifest por plataforma y la CLI de punta a punta.
+
+
 ## Añadir una herramienta
 
 1. Crear `manifests/<tool>/<plataforma>.json` siguiendo el esquema (`portbin manifest-schema`).

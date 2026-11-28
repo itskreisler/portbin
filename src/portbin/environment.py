@@ -14,7 +14,29 @@ def _reg_key(scope: str):
 
 
 def _norm(p: str) -> str:
-    return p.replace("/", "\\").rstrip("\\").lower()
+    """Normalise a PATH entry for comparison.
+
+    Windows paths are case-insensitive and may mix separators; POSIX paths are
+    case-sensitive, so lowering them made ``/opt/Tool`` and ``/opt/tool`` the
+    same entry and a second install could skip a directory that was there under
+    a different case.
+    """
+    if is_windows():
+        return p.replace("/", "\\").rstrip("\\").lower()
+    return p.rstrip("/") or "/"
+
+
+def _path_var() -> str:
+    """Name of the PATH environment variable on this platform."""
+    return "Path" if is_windows() else "PATH"
+
+
+def _path_sep() -> str:
+    return ";" if is_windows() else os.pathsep
+
+
+def _env_entries() -> list[str]:
+    return [p for p in os.environ.get(_path_var(), "").split(_path_sep()) if p]
 
 
 def _read_reg_path(scope: str) -> list[str]:
@@ -53,11 +75,17 @@ def _broadcast() -> None:
 
 
 def path_contains(value: str, scope: str = "machine") -> bool:
-    entries = _read_reg_path(scope) if is_windows() else [p for p in os.environ.get("Path", "").split(";") if p]
+    entries = _read_reg_path(scope) if is_windows() else _env_entries()
     return _norm(value) in {_norm(e) for e in entries}
 
 
 def add_path(value: str, scope: str = "machine") -> bool:
+    """Add ``value`` to the PATH, returning whether it was added.
+
+    On POSIX this updates the current process only (``os.environ``); per-shell
+    persistence belongs to the shell profile. Shims in ``~/.local/bin`` usually
+    need no PATH change at all there.
+    """
     if not is_windows():
         return _env_add_path(value)
     entries = _read_reg_path(scope)
@@ -112,18 +140,19 @@ def del_var(name: str) -> None:
 
 
 def _env_add_path(value: str) -> bool:
-    entries = [p for p in os.environ.get("Path", "").split(";") if p]
+    entries = _env_entries()
     if _norm(value) in {_norm(e) for e in entries}:
         return False
     entries.append(value)
-    os.environ["Path"] = ";".join(entries)
+    os.environ[_path_var()] = _path_sep().join(entries)
     return True
 
 
 def _env_remove_path(value: str) -> bool:
-    entries = os.environ.get("Path", "").split(";")
+    entries = _env_entries()
     target = _norm(value)
-    kept = [e for e in entries if e and _norm(e) != target]
-    changed = len(kept) != len(entries)
-    os.environ["Path"] = ";".join(kept)
-    return changed
+    kept = [e for e in entries if _norm(e) != target]
+    if len(kept) == len(entries):
+        return False
+    os.environ[_path_var()] = _path_sep().join(kept)
+    return True

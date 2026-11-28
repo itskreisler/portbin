@@ -81,6 +81,12 @@ def _current_platform() -> str:
 
 
 def _select_manifest(entries: list[dict[str, Any]], tool: str) -> dict[str, Any] | None:
+    """Select the manifest for ``tool`` on this platform.
+
+    Falls back to a ``universal`` manifest, and refuses a manifest that is only
+    built for another OS instead of handing back the first match: on Linux this
+    used to install the win32 manifest silently.
+    """
     matches = _entries_for_tool(entries, tool)
     if not matches:
         return None
@@ -90,7 +96,8 @@ def _select_manifest(entries: list[dict[str, Any]], tool: str) -> dict[str, Any]
     for e in matches:
         if _platform_of(e.get("path", "")) == "universal":
             return e.get("manifest")
-    return matches[0].get("manifest")
+    available = ", ".join(sorted({_platform_of(e.get("path", "")) for e in matches}))
+    raise SystemExit(f"no hay manifest de {tool} para '{_current_platform()}'; disponible: {available}")
 
 
 def _platform_of(path: str) -> str:
@@ -113,15 +120,16 @@ def load_manifest(tool: str) -> dict[str, Any]:
         selected = _select_manifest(entries, tool)
         if selected is not None:
             _schema.validate_manifest(selected, source=f"{tool} (index)")
-            return selected
+            return _require_steps(selected, tool)
         matches = sorted(local.glob(f"{tool}/**/*.json"))
         for m in matches:
             if _platform_of(str(m.relative_to(local))) in (_current_platform(), "universal"):
                 data = _read_json(m)
                 _schema.validate_manifest(data, source=str(m))
-                return data
+                return _require_steps(data, tool)
         if matches:
-            return _read_json(matches[0])
+            available = ", ".join(sorted({_platform_of(str(m.relative_to(local))) for m in matches}))
+            raise SystemExit(f"no hay manifest de {tool} para '{_current_platform()}'; disponible: {available}")
     url = _repo_url("manifests/index.json")
     if url:
         try:
@@ -129,12 +137,20 @@ def load_manifest(tool: str) -> dict[str, Any]:
             selected = _select_manifest(entries, tool)
             if selected is not None:
                 _schema.validate_manifest(selected, source=f"{tool} (index)")
-                return selected
+                return _require_steps(selected, tool)
         except SystemExit:
             raise
         except Exception as exc:
             raise SystemExit(f"no se pudo obtener manifest de {tool}: {exc}") from exc
     raise SystemExit(f"manifest no encontrado para {tool}")
+
+
+def _require_steps(manifest: dict[str, Any], tool: str) -> dict[str, Any]:
+    """Reject a placeholder manifest instead of "installing" nothing."""
+    if not manifest.get("steps"):
+        plat = manifest.get("platform") or _current_platform()
+        raise SystemExit(f"el manifest de {tool} para '{plat}' no tiene pasos (placeholder)")
+    return manifest
 
 
 def current_version_from(manifest: dict[str, Any]) -> str | None:

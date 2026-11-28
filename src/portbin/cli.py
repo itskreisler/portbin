@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 
@@ -59,14 +60,15 @@ def _warn_if_system_write(manifest: dict, tool: str) -> None:
         )
 
 
-def _tool_ok(manifest: dict) -> bool:
+def _tool_ok(manifest: dict, bin_dir: str | None = None, prefix: str | None = None) -> bool:
     for s in manifest.get("steps", []):
         if s.get("type") == "shim":
-            exe = platform.default_bin_dir() / f"{s['name']}.cmd"
-            if not exe.exists():
+            shim_dir = s.get("bin") or bin_dir or platform.default_bin_dir()
+            if not platform.shim_path(platform.resolve_path(str(shim_dir)), s["name"]).exists():
                 return False
         if s.get("type") == "move":
-            if not platform.resolve_path(s["dest"]).exists():
+            dest = platform.translate_path(s["dest"], bin_dir, prefix)
+            if not platform.resolve_path(dest).exists():
                 return False
     return True
 
@@ -77,10 +79,10 @@ def _cmd_add(tool: str, yes: bool, scope: str | None = None, bin_dir: str | None
     scope, bin_dir, prefix = opts["scope"], opts["bin_dir"], opts["prefix"]
     manifest = metadata.load_manifest(tool)
     installed = tool in registry.load().get("tools", {})
-    if installed and _tool_ok(manifest):
+    if installed and _tool_ok(manifest, bin_dir, prefix):
         print(f"{tool} ya está instalado y OK. Usa `portbin update {tool}` o `remove`+`add`.")
         return 0
-    if installed and not _tool_ok(manifest):
+    if installed and not _tool_ok(manifest, bin_dir, prefix):
         print(f"{tool} registrado pero con archivos faltantes. Reparando...")
     _warn_if_system_write(manifest, tool)
     before = {
@@ -178,6 +180,9 @@ def _cmd_available() -> int:
         has_sha = any(s.get("type") == "verify" for s in steps)
         state = "instalado" if tool in registry.load().get("tools", {}) else "disponible"
         rows.append((tool, steps_desc, "si" if has_sha else "no", state))
+    if not rows:
+        print("sin manifests válidos para esta plataforma")
+        return 0
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     for tool, steps_desc, sha, state in rows:
         print(f"{tool:<{widths[0]}}  pasos:{steps_desc:<{widths[1]}}  checksum:{sha:<{widths[2]}}  {state}")
@@ -257,19 +262,24 @@ def _cmd_list() -> int:
             manifest = metadata.load_manifest(name)
         except SystemExit:
             pass
-        version = (info.get("current") or "?").split()[0] if info.get("current") else "?"
-        exe, payload, state = "?", "?", "ok"
+        version = (info.get("current") or "?").strip()
+        if len(version) > 48:
+            version = version[:45] + "..."
+        exes: list[str] = []
+        payload, state = "?", "ok"
         cfg = config.load()
         bin_dir, prefix = cfg["bin_dir"], cfg["prefix"]
         for s in (manifest or {}).get("steps", []):
             if s.get("type") == "shim":
-                exe = str(platform.resolve_path(s.get("bin") or bin_dir) / f"{s['name']}.cmd")
+                shim_dir = s.get("bin") or bin_dir
+                exes.append(str(platform.shim_path(platform.resolve_path(str(shim_dir)), s["name"])))
             if s.get("type") in ("move", "extract"):
                 payload = platform.translate_path(s["dest"], bin_dir, prefix)
+        exe = ", ".join(exes) if exes else "?"
         if manifest is None:
             state = "sin manifest"
         else:
-            missing = [p for p in (exe, payload) if p != "?" and not platform.resolve_path(p).exists()]
+            missing = [p for p in (*exes, payload) if p != "?" and not platform.resolve_path(p).exists()]
             if missing:
                 state = "faltan archivos"
         rows.append((name, version, exe, payload, state))
@@ -284,6 +294,18 @@ def _cmd_list() -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except BrokenPipeError:
+        # `portbin list | head` closes stdout; do not print a traceback over it
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except OSError:
+            pass
+        return 0
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.verbose:
         installer.verbose_on()
