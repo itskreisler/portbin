@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import os
 import platform as _pyplatform
+import re
+import shlex
 import sys
 from pathlib import Path
+
+_WIN_VAR = re.compile(r"%([^%]+)%")
 
 
 def is_windows() -> bool:
     return sys.platform == "win32"
+
 
 
 def info() -> dict[str, str]:
@@ -35,10 +40,28 @@ def is_admin() -> bool:
 
 
 def expand(value: str) -> str:
+    """Expand ``%VAR%`` and ``$VAR`` placeholders plus a leading ``~``.
+
+    ``os.path.expandvars`` only knows ``%VAR%`` on Windows, so manifests written
+    for Windows (``%TEMP%/portbin/x``) used to keep the literal placeholder on
+    POSIX and resolved to a directory called ``%TEMP%`` in the current one.
+    ``%TEMP%``, ``%TMP%`` and ``%TMPDIR%`` fall back to :func:`temp_dir` when the
+    variable is not set, which keeps such manifests usable everywhere.
+    """
+    value = _WIN_VAR.sub(lambda match: _win_var(match.group(1)), value)
     value = os.path.expandvars(value)
     if value.startswith("~"):
         value = os.path.expanduser(value)
     return value
+
+
+def _win_var(name: str) -> str:
+    found = os.environ.get(name)
+    if found:
+        return found
+    if name.upper() in ("TEMP", "TMP", "TMPDIR"):
+        return str(temp_dir())
+    return f"%{name}%"
 
 
 def resolve_path(value: str) -> Path:
@@ -46,11 +69,38 @@ def resolve_path(value: str) -> Path:
 
 
 def expand_command(value: str) -> str:
-    return " ".join(expand(part) for part in value.split())
+    """Expand placeholders in a command line, keeping its quoting intact.
+
+    Splitting on whitespace and rejoining destroyed quoted arguments
+    (``"C:\\Program Files\\x.exe"`` and ``--arg "two words"``), so this only
+    expands variables now.
+    """
+    return expand(value)
+
+
+def split_command(value: str) -> list[str]:
+    """Split a command line into arguments, honouring quotes."""
+    return shlex.split(expand(value), posix=not is_windows())
 
 
 def default_bin_dir() -> Path:
-    return Path(os.path.join(str(Path.home()), ".local", "bin"))
+    return Path.home() / ".local" / "bin"
+
+
+def binary_name(name: str) -> str:
+    """Return the executable file name for ``name`` on this platform."""
+    if is_windows() and not name.lower().endswith(".exe"):
+        return f"{name}.exe"
+    return name
+
+
+def shim_name(name: str) -> str:
+    """Return the shim file name for ``name`` on this platform."""
+    return f"{name}.cmd" if is_windows() else name
+
+
+def shim_path(bin_dir: str | Path, name: str) -> Path:
+    return Path(bin_dir) / shim_name(name)
 
 
 def default_prefix() -> Path:
@@ -69,29 +119,37 @@ def translate_path(value: str, bin_dir: str | None = None, prefix: str | None = 
 
 
 def translate_command(value: str, bin_dir: str | None = None, prefix: str | None = None) -> str:
-    parts: list[str] = []
-    for token in value.split():
-        out = expand(token).replace("\\", "/")
-        if prefix:
-            old = _norm(default_prefix())
-            out = out.replace(old + "/", _norm(prefix) + "/").replace(old, _norm(prefix))
-        if bin_dir:
-            old = _norm(default_bin_dir())
-            out = out.replace(old + "/", _norm(bin_dir) + "/").replace(old, _norm(bin_dir))
-        parts.append(out)
-    return " ".join(parts)
+    out = expand(value).replace("\\", "/")
+    if prefix:
+        old = _norm(default_prefix())
+        out = out.replace(old + "/", _norm(prefix) + "/").replace(old, _norm(prefix))
+    if bin_dir:
+        old = _norm(default_bin_dir())
+        out = out.replace(old + "/", _norm(bin_dir) + "/").replace(old, _norm(bin_dir))
+    return out
 
 
-def _norm(p: str) -> str:
+
+def _norm(p: str | Path) -> str:
     return str(Path(p)).replace("\\", "/")
 
 
 def temp_dir() -> Path:
-    if "TEMP" in os.environ:
-        return Path(os.environ["TEMP"])
+    """Return the per-user temporary directory for this platform.
+
+    POSIX honours ``TMPDIR`` first, Windows ``TEMP`` then ``TMP``; the previous
+    version read ``TEMP`` on every platform, which is unset on a normal Linux
+    install and made ``%TEMP%`` in a manifest resolve to the current directory.
+    """
+    names = ("TEMP", "TMP") if is_windows() else ("TMPDIR", "TEMP", "TMP")
+    for name in names:
+        found = os.environ.get(name)
+        if found:
+            return Path(found)
     if is_windows():
-        return Path(os.environ.get("TMP", r"C:\Windows\Temp"))
+        return Path(r"C:\Windows\Temp")
     return Path("/tmp")
+
 
 
 def temp_stage_dir() -> Path:

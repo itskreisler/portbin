@@ -30,7 +30,7 @@ def use(tool: str, args: list[str]) -> int:
                 f"'pbx use {tool}' requiere el nombre de un binario, ej: pbx use {tool} gcc --version"
             )
         binary, args = args[0], args[1:]
-        rel = f"{bin_dir}/{binary}.exe"
+        rel = f"{bin_dir}/{platform.binary_name(binary)}"
     elif command:
         rel = command
     else:
@@ -142,7 +142,9 @@ def _record(tool: str, pbx: dict) -> None:
         entry["bin_dir"] = pbx["bin_dir"]
         bins = (cache_dir() / tool / pbx["bin_dir"])
         if bins.is_dir():
-            entry["bins"] = sorted(p.stem for p in bins.glob("*.exe"))
+            entry["bins"] = sorted(
+                p.stem if p.suffix.lower() == ".exe" else p.name for p in bins.iterdir() if p.is_file()
+            )
     elif pbx.get("command"):
         entry["command"] = pbx["command"]
     data.setdefault("tools", {})[tool] = entry

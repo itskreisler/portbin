@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from portbin import platform
 
 
 def root() -> Path:
+    """Return the config directory, honouring ``XDG_CONFIG_HOME`` on POSIX."""
+    if not platform.is_windows() and os.environ.get("XDG_CONFIG_HOME"):
+        return Path(os.environ["XDG_CONFIG_HOME"]) / "portbin"
     return Path.home() / ".config" / "portbin"
 
 

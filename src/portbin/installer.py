@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from typing import Any
 
 from portbin import checksum, downloader, environment, extractor, platform
@@ -26,6 +27,8 @@ def step(step_type: str):
 def run(manifest: dict[str, Any], confirm: bool = True, scope: str | None = None,
         bin_dir: str | None = None, prefix: str | None = None) -> bool:
     steps = manifest.get("steps", [])
+    if confirm and not (sys.stdin and sys.stdin.isatty()):
+        raise SystemExit("entrada no interactiva: usa --yes para ejecutar los pasos sin confirmar")
     cloned = False
     if scope or bin_dir or prefix:
         cloned = True
@@ -82,7 +85,10 @@ def _download(s: dict, m: dict) -> None:
 @step("verify")
 def _verify(s: dict, m: dict) -> None:
     path = platform.expand(s["file"])
-    if not checksum.verify(platform.resolve_path(path), s["sha256"]):
+    resolved = platform.resolve_path(path)
+    if not resolved.is_file():
+        raise SystemExit(f"no existe el archivo a verificar: {resolved}")
+    if not checksum.verify(resolved, s["sha256"]):
         raise SystemExit(f"checksum inválido: {path}")
 
 
@@ -95,7 +101,10 @@ def _extract(s: dict, m: dict) -> None:
 
 @step("move")
 def _move(s: dict, m: dict) -> None:
-    extractor.move(platform.resolve_path(platform.expand(s["source"])), platform.resolve_path(platform.expand(s["dest"])))
+    source = platform.resolve_path(platform.expand(s["source"]))
+    if not source.exists():
+        raise SystemExit(f"no existe el origen del paso move: {source}")
+    extractor.move(source, platform.resolve_path(platform.expand(s["dest"])))
 
 
 @step("run")
@@ -106,6 +115,10 @@ def _run(s: dict, m: dict) -> None:
         env = dict(os.environ)
         env["PATH"] = platform.expand(s["_bin_dir"]) + os.pathsep + env.get("PATH", "")
     res = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
+    if res.returncode != 0:
+        # A `run` step that fails used to be swallowed: the version stayed
+        # "unknown" and the install still reported success.
+        print(f"  [aviso] el paso run falló ({res.returncode}): {res.stderr.strip()}", file=sys.stderr)
     if s.get("capture"):
         if res.returncode == 0 and res.stdout:
             s["captured_version"] = res.stdout.strip().splitlines()[0]
@@ -115,9 +128,15 @@ def _run(s: dict, m: dict) -> None:
 def _shim(s: dict, m: dict) -> None:
     bin_dir = platform.resolve_path(s["bin"]) if s.get("bin") else platform.default_bin_dir()
     bin_dir.mkdir(parents=True, exist_ok=True)
-    exe = f"{s['name']}.cmd"
-    content = f"@echo off\r\n{platform.expand_command(s['command'])} %*\r\n"
-    (bin_dir / exe).write_text(content, encoding="utf-8")
+    target = platform.shim_path(bin_dir, s["name"])
+    command = platform.expand_command(s["command"])
+    if platform.is_windows():
+        target.write_text(f"@echo off\r\n{command} %*\r\n", encoding="utf-8")
+    else:
+        target.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
+        target.chmod(0o755)
+    if VERBOSE:
+        print(f"  shim: {target}")
 
 
 @step("path")
@@ -158,7 +177,7 @@ def uninstall(manifest: dict[str, Any], confirm: bool = True, bin_dir: str | Non
         elif t == "shim":
             target = bin_dir if bin_dir else (s.get("bin") if s.get("bin") else platform.default_bin_dir())
             bin_dir_p = platform.resolve_path(target)
-            exe = bin_dir_p / f"{s['name']}.cmd"
+            exe = platform.shim_path(bin_dir_p, s["name"])
             if exe.exists():
                 print(f"  borrando {exe}")
                 exe.unlink()
